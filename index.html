@@ -1,0 +1,1403 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Molten World</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #160a06; color: #fff0d9 }
+  body { font: 14px/1.45 system-ui, sans-serif }
+  #world { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; outline: none }
+  .captured #world { cursor: none }
+  [hidden] { display: none !important }
+  #hud { position: fixed; inset: 0; pointer-events: none; padding: clamp(15px, 3.4vw, 48px) }
+  h1 { margin: 0; font: 400 clamp(33px, 5vw, 70px)/1 Georgia, serif; letter-spacing: -.055em; text-shadow: 0 2px 24px #1c0804, 0 2px 5px #281109 }
+  .actions, .toolbar, .readout { position: absolute; margin: 0 }
+  .actions { top: clamp(15px, 3.4vw, 48px); right: clamp(15px, 3.4vw, 48px); display: flex; gap: 6px }
+  .actions button, .toolbar, .readout, .speeds {
+    border: 1px solid #ffc99446; border-radius: 5px; background: #21100ad9;
+    box-shadow: 0 5px 28px #17090043;
+  }
+  button { color: inherit; font: inherit; cursor: pointer; pointer-events: auto; padding: 7px 10px }
+  button:hover { background: #5b2b15 }
+  button:focus-visible, input:focus-visible { outline: 2px solid #ffd49d; outline-offset: 3px }
+  .speeds {
+    display: grid; gap: 7px; width: 218px; margin-top: 14px; padding: 9px 11px;
+    pointer-events: auto;
+  }
+  .speed-row { display: grid; grid-template-columns: 1fr auto; column-gap: 8px; align-items: center }
+  .speed-row output { color: #ffd29f; font: 12px ui-monospace, monospace }
+  .speed-row input { grid-column: 1 / -1; width: 100%; margin: 1px 0; accent-color: #f9a257; cursor: pointer }
+  kbd { color: #ffd29f; font: 11px/1.4 ui-monospace, monospace; letter-spacing: .025em; white-space: nowrap }
+  button kbd { margin-left: 5px; opacity: .83 }
+  .toolbar { bottom: clamp(15px, 3.4vw, 48px); left: clamp(15px, 3.4vw, 48px); padding: 9px 12px }
+  .toolbar div + div { margin-top: 4px }
+  .toolbar span { margin-right: 10px; white-space: nowrap }
+  .toolbar span:last-child { margin-right: 0 }
+  .readout { bottom: clamp(15px, 3.4vw, 48px); right: clamp(15px, 3.4vw, 48px); padding: 8px 11px; font: 12px/1.5 ui-monospace, monospace; text-align: right }
+  #pad { color: #ffd29f }
+  #message { max-width: 400px; text-shadow: 0 1px 5px #180800 }
+  @media (max-width: 720px) {
+    .readout { bottom: auto; top: 66px; right: 15px; font-size: 11px }
+    .speeds { width: min(218px, 43vw); font-size: 12px }
+    .toolbar { right: 15px; font-size: 12px }
+    .toolbar div { display: flex; flex-wrap: wrap; gap: 3px 9px }
+    .toolbar span { margin-right: 0 }
+    .actions { right: 15px }
+    h1 { max-width: 55% }
+  }
+  @media (max-width: 480px) {
+    h1 { max-width: none }
+    .actions { top: 62px }
+    .actions button { padding: 6px 7px; font-size: 12px }
+    .speeds { width: 39vw; padding: 8px }
+    .readout { top: 104px }
+  }
+</style>
+</head>
+<body>
+<canvas id="world" tabindex="0" aria-label="Fly over a volcanic landscape beneath a flaring star"></canvas>
+<div id="hud">
+  <h1>Molten World</h1>
+  <p id="message" role="status" hidden></p>
+  <div class="actions">
+    <button id="sound" type="button" aria-pressed="false"><span>Sound off</span><kbd>M</kbd></button>
+    <button id="hide" type="button">Hide UI<kbd>H</kbd></button>
+  </div>
+  <div class="speeds" role="group" aria-label="Animation speed">
+    <div class="speed-row">
+      <label for="star-speed">Star surface</label>
+      <output id="star-rate" for="star-speed">1.00×</output>
+      <input id="star-speed" type="range" min="0" max="3" step="0.05" value="1">
+    </div>
+    <div class="speed-row">
+      <label for="lava-speed">Lava flow</label>
+      <output id="lava-rate" for="lava-speed">1.00×</output>
+      <input id="lava-speed" type="range" min="0" max="3" step="0.05" value="1">
+    </div>
+  </div>
+  <div class="toolbar" aria-label="Flight controls">
+    <div><span><kbd>WASD</kbd> Fly</span><span><kbd>Mouse / Arrows</kbd> Look</span><span><kbd>Space / Q</kbd> Rise / fall</span><span><kbd>Shift</kbd> Boost</span><span><kbd>R</kbd> Reset</span></div>
+    <div><span><kbd>Xbox sticks</kbd> Fly / look</span><span><kbd>RT / LT</kbd> Rise / fall</span><span><kbd>RB</kbd> Boost</span><span><kbd>Y</kbd> UI</span><span><kbd>View</kbd> Reset</span></div>
+  </div>
+  <div class="readout"><div id="coords">N · 0 m</div><div id="pad">Click or drag to look</div></div>
+</div>
+<script>
+(() => {
+  "use strict";
+
+  const canvas = document.getElementById("world");
+  const hud = document.getElementById("hud");
+  const soundButton = document.getElementById("sound");
+  const coords = document.getElementById("coords");
+  const padStatus = document.getElementById("pad");
+  const message = document.getElementById("message");
+  const showMessage = text => { message.textContent = text; message.hidden = !text; };
+  const gl = canvas.getContext("webgl2", {alpha:false, antialias:false, powerPreference:"high-performance"});
+  if (!gl) {
+    showMessage("This scene needs WebGL 2. Open this file in a browser with WebGL 2 enabled.");
+    return;
+  }
+
+  function rateControl(inputId, outputId) {
+    const slider=document.getElementById(inputId), output=document.getElementById(outputId);
+    function update() {
+      const value=slider.valueAsNumber.toFixed(2);
+      output.value=value+"×";
+      slider.setAttribute("aria-valuetext",value+" times normal speed");
+    }
+    slider.addEventListener("input",update);
+    update();
+    return slider;
+  }
+  const starSpeed=rateControl("star-speed","star-rate");
+  const lavaSpeed=rateControl("lava-speed","lava-rate");
+
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const mix = (a, b, t) => a + (b - a) * t;
+  const smooth = (a, b, v) => {
+    const t = clamp((v - a) / (b - a), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+  const unit = v => {
+    const length=Math.hypot(...v)||1;
+    return v.map(x=>x/length);
+  };
+  const tau = Math.PI * 2;
+  const sun = unit([.589, .302, .75]);
+  const star = unit([.595, .038, .803]);
+  const solarRight = unit([star[2], 0, -star[0]]);
+  const solarUp = [-star[0]*star[1]/Math.hypot(star[0],star[2]), Math.hypot(star[0],star[2]),
+    -star[2]*star[1]/Math.hypot(star[0],star[2])];
+
+  let seed = 11923831;
+  function randomBytes(length) {
+    const data = new Uint8Array(length);
+    for (let i = 0; i < length; i++) {
+      seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+      data[i] = seed & 255;
+    }
+    return data;
+  }
+  const noise = randomBytes(256 * 256);
+  function sample(x, z) {
+    const i = Math.floor(x), j = Math.floor(z);
+    const u = smooth(0, 1, x - i), v = smooth(0, 1, z - j);
+    const a = (j & 255) * 256, b = ((j + 1) & 255) * 256;
+    return mix(mix(noise[a+(i&255)], noise[a+((i+1)&255)], u),
+      mix(noise[b+(i&255)], noise[b+((i+1)&255)], u), v) / 255;
+  }
+
+  const caldera = [47, 24];
+  const cycle = 5.6, firstBurst = .68;
+  const mountains = [
+    [-151, 352, 108, 63], [-202, 393, 126, 48], [-91, 374, 106, 31],
+    [221, 520, 148, 27], [350, 669, 221, 43], [-487, 673, 215, 79],
+    [17, 868, 265, 47], [749, 1075, 370, 91], [-1040, 1330, 370, 110]
+  ];
+
+  // Geometry, vent placement, and flight clearance use the same terrain sampler.
+  function ground(x, z, material) {
+    const u = x + 23*(sample(x*.024+31.7, z*.024+19.9)-.5);
+    const v = z + 26*(sample(x*.022+82.4, z*.022+35.3)-.5);
+    const broad = sample(u*.0105+11.2, v*.0105+7.8);
+    const broken = sample(u*.035+36.2, v*.035+9.1);
+    const rubble = sample(x*.173+19.9, z*.165+4.2);
+    const ribs = 1 - Math.abs(2*broken - 1);
+    let rock = 1.8 + 7.5*broad*broad + 3.1*ribs*ribs + 3.6*rubble
+      + 1.4*sample(x*.068+16, z*.076+7);
+    const spine = -55 + 8*Math.sin(z*.047+.7);
+    const ledge = (1-smooth(7, 22, Math.abs(u-spine)))
+      * smooth(-152,-86,z) * (1-smooth(-11,36,z));
+    rock += (13 + 12*broken + 5*rubble) * ledge;
+    const bluff = Math.hypot((u+70)/19,(v+42)/25);
+    rock += (16+8*broken)*Math.exp(-(bluff**4));
+    rock += 1.65*Math.pow(smooth(.38,.93,sample(x*.31+54,z*.34+3)),2);
+    rock += (4 + 31*smooth(210,1100,Math.hypot(x,z)))
+      * Math.pow(smooth(.47,.90,sample(x*.0016+68,z*.0016+23)),2);
+    for (const [mx,mz,r,h] of mountains) {
+      const dx = x-mx, dz = (z-mz)*1.14;
+      if (Math.abs(dx) >= r || Math.abs(dz) >= r) continue;
+      const d = Math.hypot(dx,dz)/r;
+      rock += h * Math.pow(Math.max(0,1-d),1.27)
+        * (.79+.39*broken+.20*ribs) - .12*h*(1-smooth(.03,.19,d));
+    }
+
+    const river = 2 + 24*Math.sin(v*.036+.7) + 15*Math.sin(v*.018-.2) + 12*Math.sin(v*.009+1);
+    const main = Math.abs(u-river) - (3.7+4.8*broad*broad+1.9*broken);
+    const braid = Math.abs(u-river+22+13*Math.sin(v*.024+2.0)) - (1.1+2.4*broken);
+    const fracture = Math.abs(.79*broad + .21*broken - .504)*95 - (1.9+4.4*ribs*ribs);
+    const branch = Math.abs(sample(u*.016+5.1,v*.009+107.2)-.51)*121 - (.55+1.5*broken);
+    const crossing = Math.abs(v-60-15*Math.sin(u*.043+.61)-29*Math.sin(u*.017+.25))-(2.3+4.1*broad);
+    const shelf = 1-smooth(.67,1.15,Math.hypot((u+67)/29,(v+57)/36));
+    const apron = 1-smooth(.57,1.17,Math.hypot((u+47)/21,(v+63)/27));
+    rock += (7.8+3.5*rubble)*apron;
+    let bank = Math.max(Math.min(main,braid,fracture,branch,crossing),30*shelf-17,28*apron-16);
+    let lava = .14 + .16*sample(x*.1, z*.1);
+    let h = mix(lava, rock, smooth(-.43, 5.3, bank));
+    const cx = x-caldera[0], cz = z-caldera[1];
+    const crater = Math.hypot(.94*cx+.17*cz, 1.12*cz-.15*cx)/35
+      + (sample(x*.093+48,z*.088+51)-.5)*.15;
+    if (crater < 1.52) {
+      const notch = (1-smooth(-27,-5,cz))*(1-smooth(13,32,Math.abs(cx+8)));
+      const rim = (1-smooth(.035,.31,Math.abs(crater-1.04)))
+        * (2.3+8.2*smooth(-24,16,cz)+2.5*rubble) * (1-.74*notch);
+      lava = -2.8 + .15*rubble;
+      const walls = smooth(.766,1.06,crater);
+      const shore = h+rim-9.8*notch*(1-smooth(.99,1.39,crater));
+      h = mix(lava,Math.max(lava,shore),walls);
+      bank = mix((crater-.796)*29,Math.max(2.5,bank),smooth(.86,1.07,crater));
+    }
+    if (material) {
+      material[0] = clamp(bank,-16,60);
+      material[1] = 1-smooth(.78,1.04,crater);
+    }
+    return h;
+  }
+
+  const hdr = !!gl.getExtension("EXT_color_buffer_float");
+  const header = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp sampler3D;
+#define RANGE ${hdr ? "1.0" : "6.0"}
+`;
+  const cameraGL = `
+uniform vec3 uEye, uRight, uUp, uForward, uSun, uSolarRight, uSolarUp;
+uniform vec4 uProjection;
+uniform float uTime;
+vec3 ray(vec2 uv) {
+  vec2 p = uv * 2.0 - 1.0;
+  return normalize(uForward + uProjection.x*(p.x*uProjection.y*uRight + p.y*uUp));
+}
+vec4 project(vec3 world) {
+  vec3 v = world-uEye;
+  float z = dot(v,uForward);
+  return vec4(dot(v,uRight)/(uProjection.x*uProjection.y), dot(v,uUp)/uProjection.x,
+    z*uProjection.z+uProjection.w,z);
+}
+float hash(vec2 p) {
+  vec3 q=fract(vec3(p.xyx)*.1031);
+  q+=dot(q,q.yzx+33.33);
+  return fract((q.x+q.y)*q.z);
+}
+uniform sampler2D uNoise2;
+uniform sampler3D uNoise3;
+float n2(vec2 p) {
+  vec2 f=fract(p);
+  return textureLod(uNoise2,(floor(p)+f*f*(3.0-2.0*f)+.5)/256.0,0.0).r;
+}
+float n3(vec3 p) {
+  vec3 f=fract(p);
+  return textureLod(uNoise3,(floor(p)+f*f*(3.0-2.0*f)+.5)/48.0,0.0).r;
+}
+const mat2 twist=mat2(.80,.60,-.60,.80);
+float fb(vec2 p) {
+  return .56*n2(p)+.29*n2(twist*p*2.07+17.6)+.15*n2(p*4.13+37.9);
+}
+vec3 heat(float h) {
+  vec3 c=mix(vec3(.38,.011,.0015),vec3(1.8,.22,.009),smoothstep(.02,.62,h));
+  return mix(c,vec3(6.7,2.74,.51),smoothstep(.60,1.04,h));
+}
+vec3 haze(vec3 rd) {
+  float facing=pow(.5+.5*dot(rd,uSun),3.0);
+  return mix(vec3(.16,.038,.012),vec3(.86,.248,.039),facing);
+}
+float aerial(float d, float y) {
+  return 1.0-exp(-d*(.00036+.00051*exp(-max(y,0.0)*.030)));
+}
+`;
+
+  const screenVS = `
+out vec2 vUV;
+void main() {
+  vUV=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));
+  gl_Position=vec4(vUV*2.0-1.0,0.0,1.0);
+}
+`;
+
+  const skyFS = `
+in vec2 vUV;
+out vec4 frag;
+uniform vec3 uStar;
+uniform float uStarTime;
+const float starRadius=.337;
+
+// Find the nearest point on a magnetic field line in the star's projected plane.
+vec2 fieldLine(vec2 p, vec2 a, vec2 b, vec2 c, vec2 d) {
+  vec2 k=3.0*(b-a), m=3.0*(a-2.0*b+c), n=d-a+3.0*(b-c);
+  float best=1e6, t=0.0;
+  vec2 prev=a;
+  const int pieces=10;
+  for (int i=1;i<=pieces;i++) {
+    float s=float(i)/float(pieces);
+    vec2 next=a+s*(k+s*(m+s*n));
+    vec2 chord=next-prev;
+    float f=clamp(dot(p-prev,chord)/max(.000001,dot(chord,chord)),0.0,1.0);
+    vec2 gap=p-prev-f*chord;
+    float sq=dot(gap,gap);
+    if (sq<best) {
+      best=sq;
+      t=(float(i-1)+f)/float(pieces);
+    }
+    prev=next;
+  }
+  for (int i=0;i<2;i++) {
+    vec2 delta=a+t*(k+t*(m+t*n))-p;
+    vec2 slope=k+t*(2.0*m+3.0*t*n);
+    float hessian=dot(slope,slope)+dot(delta,2.0*m+6.0*t*n);
+    t=clamp(t-dot(delta,slope)/max(.00001,hessian),0.0,1.0);
+  }
+  vec2 delta=p-a-t*(k+t*(m+t*n));
+  vec2 slope=k+t*(2.0*m+3.0*t*n);
+  float side=slope.x*delta.y-slope.y*delta.x;
+  return vec2(length(delta)*(side<0.0?-1.0:1.0),t);
+}
+
+vec3 filament(vec2 p, vec2 a, vec2 b, vec2 c, vec2 d,
+              float width, float seed, float strength, float closed, float time) {
+  vec2 bounds=vec2(width*3.4+.014);
+  if (any(lessThan(p,min(min(a,b),min(c,d))-bounds))
+      || any(greaterThan(p,max(max(a,b),max(c,d))+bounds))) return vec3(0.0);
+  vec2 hit=fieldLine(p,a,b,c,d);
+  float t=hit.y, clock=time*.23;
+  float spread=.22+.95*pow(max(0.0,sin(3.14159*t)),.76)+.36*t*(1.0-closed);
+  float waviness=n2(vec2(t*8.6-clock,seed+4.0))-.5;
+  waviness+=.37*(n2(vec2(t*25.0-clock*2.6,seed+9.0))-.5);
+  float x=hit.x/(width*spread)-.49*waviness;
+  float pulse=.35+.86*n2(vec2(t*12.0-clock*2.2,seed))
+    +.49*n2(vec2(t*37.0-clock*3.4,seed+10.4));
+  float foot=1.59*exp(-t*7.7)+.47;
+  float loss=1.0-smoothstep(.36,1.0,t);
+  float envelope=mix(foot*loss,foot+1.1*exp((t-1.0)*8.0),closed);
+  float split=.27+.25*sin(7.0*t+seed)+.15*waviness;
+  float thread=exp(-abs(x)*9.2)
+    +.54*exp(-abs(x-split)*14.0)
+    +.39*exp(-abs(x+.67-.19*sin(t*13.4+seed+clock))*14.0)
+    +.21*exp(-abs(x-1.12+.24*sin(t*10.5-2.0*seed))*18.0);
+  float vapor=exp(-abs(x)*1.35)*(.42+1.02*n2(vec2(t*17.0-clock*1.54,seed-3.1)));
+  vec3 lit=vec3(3.7,1.43,.135)*thread*pulse+vec3(.73,.092,.0033)*vapor;
+  return lit*(strength*envelope);
+}
+
+vec3 limbFlares(vec2 p) {
+  vec2 root=vec2(-.917,.397);
+  float t=uTime;
+  vec2 sway=vec2(.038*sin(t*.55),.052*sin(t*.46+.3));
+  float extra=smoothstep(-.70,.67,sin(t*.67-.55));
+  vec3 c=filament(p,root,vec2(-1.04,.905)+sway*.37,vec2(-1.50,1.061)+sway*.63,
+    vec2(-1.79,.585),.026,9.1,.80,0.0,t);
+  c+=filament(p,root+vec2(-.016,-.009),vec2(-1.24,.865)-sway*.66,vec2(-1.49,.751)+sway*.65,
+    vec2(-1.438,.114)-sway*.68,.042,20.6,1.22,0.0,t);
+  c+=filament(p,root,vec2(-1.18,.695)-sway*.39,vec2(-1.39,.754)-sway*.7,
+    vec2(-1.326,.371)+sway,.030,2.4,.68,0.0,t);
+  c+=filament(p,root,vec2(-1.139,.588)+sway,vec2(-.997,.687)+sway*.61,
+    vec2(-.845,.568),.024,11.8,.41+.57*extra,1.0,t);
+  c+=filament(p,vec2(-.962,.294),vec2(-1.178,.409)+sway*.45,vec2(-1.158,.217)-sway*.37,
+    vec2(-.974,.229),.017,4.1,.69,1.0,t);
+  c+=filament(p,vec2(-.986,.159),vec2(-1.158,.224),vec2(-1.197,.084)+sway*.37,
+    vec2(-.994,.101),.015,15.7,.50,1.0,t);
+  vec2 trace=vec2(-1.26,.844);
+  c+=filament(p,trace,vec2(-1.81,.908)+sway,vec2(-2.02,.486),
+    vec2(-1.719,.232),.039,21.2,.11+.09*extra,0.0,t)*smoothstep(.04,.33,length(p-trace));
+  c+=filament(p,root,vec2(-.991,.718)+sway*.52,vec2(-1.194,.840)+sway,
+    vec2(-1.226,.636),.028,13.8,.21+.39*extra,0.0,t);
+  vec2 glare=(p-root)*vec2(1.0,.81);
+  float r2=dot(glare,glare);
+  return c+vec3(13.1,7.9,2.5)*exp(-r2*2380.0)
+    +vec3(2.92,.893,.094)*exp(-r2*144.0)+vec3(.34,.072,.002)*exp(-r2*29.0);
+}
+
+vec2 twistPlasma(vec2 q, vec2 center, float spin, float size) {
+  vec2 d=q-center;
+  float a=spin*exp(-dot(d,d)/(size*size));
+  float c=cos(a), s=sin(a);
+  return center+mat2(c,s,-s,c)*d;
+}
+vec3 activeRegion(vec2 q, vec2 center, float radius, float spin, float seed, float power) {
+  vec2 d=(q-center)/radius;
+  float r=length(d);
+  if (r>1.67) return vec3(0.0);
+  float t=uStarTime;
+  float angle=atan(d.y,d.x);
+  float phase=angle+spin*(2.79*log(1.0+3.45*r))
+    +seed+.13*sin(t*.83+seed)+.38*(n2(d*3.4+vec2(seed,-t*.48))-.5);
+  float a=exp(-abs(sin(phase*.5))*16.6)*exp(-1.87*r);
+  float b=exp(-abs(sin((phase+2.34+.53*r)*.5))*16.9)*exp(-2.71*r);
+  float c=exp(-abs(sin((phase-2.09-.83*r)*.5))*14.0)*exp(-2.47*r);
+  float plasma=(a+.90*b+.69*c)*(.67+.60*n2(vec2(r*8.5-t*.83,seed)))
+    *(1.0-smoothstep(1.01,1.67,r));
+  float core=exp(-r*r*163.0);
+  float wake=exp(-r*5.1)*(1.0-smoothstep(1.1,1.67,r));
+  return power*(vec3(13.3,8.7,3.25)*core+vec3(5.3,2.91,.37)*plasma
+    +vec3(1.65,.38,.029)*wake);
+}
+float granuleEdges(vec2 p) {
+  vec2 i=floor(p), f=fract(p);
+  float nearest=10.0, second=10.0;
+  for (int y=-1;y<=1;y++) for (int x=-1;x<=1;x++) {
+    vec2 cell=vec2(float(x),float(y));
+    vec2 at=i+cell;
+    vec2 jitter=vec2(hash(at+vec2(91.5,1.2)),hash(at+vec2(30.2,72.1)));
+    vec2 delta=cell+.09+.82*jitter-f;
+    float d=dot(delta,delta);
+    second=min(second,max(nearest,d));
+    nearest=min(nearest,d);
+  }
+  return sqrt(second)-sqrt(nearest);
+}
+
+vec3 photosphere(vec2 q, vec3 surface) {
+  const vec2 a=vec2(-.455,.421), b=vec2(-.150,.145);
+  const vec2 c=vec2(.255,-.051), d=vec2(.186,.678);
+  float t=uStarTime;
+  vec2 swirl=twistPlasma(q,a,1.51,.102);
+  swirl=twistPlasma(swirl,b,-1.73,.111);
+  swirl=twistPlasma(swirl,c,1.42,.132);
+  swirl=twistPlasma(swirl,d,-1.63,.103);
+  vec2 offset=swirl-q;
+  vec3 p=surface+vec3(offset*.74,0.0);
+  p=p*vec3(20.2,22.4,17.4)+vec3(t*.17,-t*.143,t*.096);
+  vec3 turbulence=vec3(n3(p*.53+18.7),n3(p*.57-12.0),n3(p*.59+29.0))-.5;
+  p+=2.22*turbulence;
+  float broad=.65*n3(p*.58+7.9)+.25*n3(p*1.43-18.1)+.10*n3(p*3.25+4.7);
+  float sea=smoothstep(.27,.77,broad);
+  float turbulenceFine=.52*n3(p*2.14+vec3(4.5,18.7,8.7))
+    +.32*n3(p*4.62-12.3)+.16*n3(p*9.7+7.7);
+  float grains=n3(p*13.6-31.3);
+  vec2 spherical=vec2(atan(surface.x,-surface.z),asin(clamp(surface.y,-1.0,1.0)));
+  vec2 cells=twist*(spherical+offset*.75)*vec2(34.1,47.7)+vec2(t*.11,-t*.18);
+  cells+=vec2(fb(cells*1.21+6.5)-.5,fb(cells*1.34-32.7)-.5)*1.39;
+  float pockets=n3(p*3.39-14.1);
+  float rim=exp(-granuleEdges(cells)*7.9)*smoothstep(.18,.76,n3(p*5.7+14.5));
+  float filaments=exp(-abs(turbulenceFine-(.50+.12*pockets))*17.4)*(.36+.81*grains);
+  float knots=smoothstep(.45,.81,.59*turbulenceFine+.43*pockets);
+  float flux=smoothstep(.37,.98,.25*rim+.58*filaments+.38*knots+.24*sea);
+  flux=pow(flux,1.28)*(.23+1.47*sea*sea);
+  float sparks=smoothstep(.45,.91,.14*rim+.31*filaments+.79*knots);
+  vec3 color=mix(vec3(.165,.0068,.00023),vec3(1.32,.094,.0017),pow(sea,1.10));
+  color+=vec3(4.75,2.34,.071)*flux+vec3(5.7,3.23,1.01)*pow(sparks,2.9)*(.29+1.05*sea);
+  color+=vec3(.69,.056,.0015)*knots;
+  color+=activeRegion(q,a,.162,1.0,2.7,.91)+activeRegion(q,b,.178,-1.0,5.1,1.15)
+    +activeRegion(q,c,.175,1.0,1.8,1.03)+activeRegion(q,d,.152,-1.0,1.3,1.02)
+    +activeRegion(q,vec2(-.012,.340),.109,1.0,7.4,.62)
+    +activeRegion(q,vec2(-.386,.054),.092,-1.0,9.6,.45);
+  color+=filament(q,c,vec2(.293,.109),vec2(.460,.163),vec2(.637,.184),.019,6.7,.51,0.0,t);
+  color+=filament(q,d,vec2(.271,.834),vec2(.37,.930),vec2(.577,.961),.019,14.1,.65,0.0,t);
+  return color;
+}
+vec3 corona(vec2 p, float r) {
+  vec2 dir=p/max(r,.001);
+  float d=r-1.0;
+  float shift=uTime*.18;
+  float cells=n3(vec3(dir*39.0,r*6.0+shift));
+  float wisp=n3(vec3(dir*122.0,r*10.0-shift));
+  float jets=pow(max(0.0,cells*.58+wisp*.42),3.0);
+  float edge=exp(-abs(d+.002*cells)*73.0);
+  float over=exp(-max(d,0.0)*(16.8-6.9*cells))*smoothstep(-.081,.008,d);
+  return vec3(6.8,4.10,.87)*edge*(.53+.47*wisp)
+    +vec3(3.17,.78,.033)*over*(.19+1.87*jets)
+    +vec3(.36,.029,.0004)*exp(-max(d,0.0)*4.25)*smoothstep(-.16,.006,d);
+}
+void main() {
+  vec3 rd=ray(vUV);
+  float along=dot(rd,uStar);
+  vec2 p=vec2(dot(rd,uSolarRight),dot(rd,uSolarUp))/starRadius;
+  float r=length(p);
+  float horizon=exp(-abs(rd.y)*9.1);
+  float nearSun=pow(max(0.0,dot(rd,uSun)),13.0);
+  vec3 color=mix(vec3(.016,.0023,.0009),haze(rd)*.94,horizon);
+  color+=vec3(.203,.033,.004)*nearSun;
+  float scattered=exp(-max(0.0,r-1.0)*1.48)*smoothstep(.57,.92,along);
+  vec3 tint=mix(vec3(1.0),vec3(1.22,.63,.35),scattered);
+  color*=tint;
+  if (along>.10) {
+    float edge=max(.00015,fwidth(r));
+    if (r<1.0+edge) {
+      float travel=along-starRadius*sqrt(max(0.0,1.0-r*r));
+      vec3 normal=(rd*travel-uStar)/starRadius;
+      vec3 surface=vec3(dot(normal,uSolarRight),dot(normal,uSolarUp),dot(normal,uStar));
+      color=mix(color,photosphere(p,surface),1.0-smoothstep(1.0-edge,1.0+edge,r));
+    }
+    if (r<2.7) color+=corona(p,r)*(1.0-smoothstep(2.0,2.7,r));
+    if (p.x<-.56 && p.x>-2.04 && p.y>-.10 && p.y<1.25) color+=limbFlares(p);
+  }
+  vec2 drift=rd.xz/(.23+max(rd.y,-.10));
+  vec2 stream=vec2(drift.x*.97+drift.y*.31,drift.y*3.4-drift.x*.46);
+  stream+=vec2(uTime*.014,0.0);
+  float mist=fb(stream+9.8), shear=fb(stream*2.7+vec2(0.0,mist*2.1));
+  float band=smoothstep(.45,.77,mist*.60+shear*.40);
+  float vapor=band*(.17+.34*horizon)*smoothstep(-.15,.02,rd.y);
+  vec3 cloud=mix(vec3(.048,.009,.003),haze(rd)*1.22,smoothstep(.32,.70,shear));
+  color=mix(color,cloud*tint,vapor);
+  color=mix(color,haze(rd)*1.97,.68*exp(-abs(rd.y-.016)*30.0));
+  float glare=exp(-abs(rd.y-.021)*24.0)*smoothstep(.53,.97,along);
+  color+=vec3(.56,.164,.015)*glare;
+  frag=vec4(color/RANGE,1.0);
+}
+`;
+
+  const terrainCells=112, terrainLevels=9, terrainTextureSize=128, terrainStep=1.125;
+  const terrainVS = `
+uniform highp sampler2DArray uTerrain;
+uniform ivec3 uGrid;
+uniform float uGridSpacing;
+out vec3 vWorld, vNormal;
+out vec2 vMaterial;
+
+vec3 terrainSample(ivec2 cell, int level) {
+  return texelFetch(uTerrain,ivec3(cell & ${terrainTextureSize-1},level),0).rgb;
+}
+vec3 terrainNormal(ivec2 cell, int level, float spacing) {
+  float dx=terrainSample(cell+ivec2(1,0),level).r-terrainSample(cell-ivec2(1,0),level).r;
+  float dz=terrainSample(cell+ivec2(0,1),level).r-terrainSample(cell-ivec2(0,1),level).r;
+  return normalize(vec3(-dx,2.0*spacing,-dz));
+}
+void main() {
+  const int cells=${terrainCells};
+  const int side=cells+1;
+  int level=uGrid.z;
+  bool hasParent=level<${terrainLevels-1};
+  ivec2 local=ivec2(gl_VertexID%side,gl_VertexID/side);
+
+  // Pair the outer edge vertices with the coarser ring to keep the seam closed.
+  if (hasParent) {
+    if (local.x==0 || local.x==cells) local.y-=local.y&1;
+    if (local.y==0 || local.y==cells) local.x-=local.x&1;
+  }
+
+  ivec2 gridCell=uGrid.xy+local;
+  vec2 xz=vec2(gridCell)*uGridSpacing;
+  vec3 surface=terrainSample(gridCell,level);
+  vNormal=terrainNormal(gridCell,level,uGridSpacing);
+  vec2 delta=abs(xz-uEye.xz);
+  float dist=max(delta.x,delta.y)/uGridSpacing;
+  // Finish blending before grid edges can move. The parent is still at full detail here.
+  float morph=smoothstep(float(cells)*.286,float(cells)*.469,dist);
+
+  if (hasParent && morph>0.0) {
+    // An odd vertex bisects an edge or the diagonal of a parent cell.
+    ivec2 first=gridCell>>1;
+    ivec2 second=first+(gridCell&1);
+    vec3 parent=.5*(terrainSample(first,level+1)+terrainSample(second,level+1));
+    vec3 normal=.5*(terrainNormal(first,level+1,2.0*uGridSpacing)
+      +terrainNormal(second,level+1,2.0*uGridSpacing));
+    surface=mix(surface,parent,morph);
+    vNormal=mix(vNormal,normal,morph);
+  }
+
+  vWorld=vec3(xz.x,surface.r,xz.y);
+  vMaterial=surface.gb;
+  gl_Position=project(vWorld);
+}
+`;
+
+  const terrainFS = `
+in vec3 vWorld, vNormal;
+in vec2 vMaterial;
+out vec4 frag;
+uniform vec2 uCaldera;
+uniform float uLavaTime;
+vec3 molten(vec2 p, float lake, float bank) {
+  float t=uLavaTime;
+  vec2 flow=vec2(p.x*.74,p.y*.31-t*.74);
+  vec2 curl=vec2(n2(flow*.47+11.4),n2(flow*.53-16.6));
+  flow+=2.4*(curl-.5);
+  float pools=fb(flow*.62+21.5);
+  float sheets=fb(twist*flow*1.29+3.1);
+  float crests=exp(-abs(sheets-.53)*16.0);
+  float riverFoam=n2(flow*3.31 - vec2(t*.11,0.0));
+  float d=length(p-uCaldera);
+  float ripples=pow(.5+.5*sin(d*2.15-t*5.4+5.7*pools),5.0)*lake;
+  float h=.29+.44*pools+.29*crests+.17*riverFoam+.16*ripples;
+  vec3 c=heat(h);
+  float floats=smoothstep(.56,.77,fb(flow*.93+vec2(42.1,11.7)))
+    *(.57+.41*n2(flow*2.2));
+  c=mix(c,vec3(.087,.014,.004)*(1.0+pools),floats*.92);
+  return c*(.88+.16*(1.0-smoothstep(-8.0,1.5,bank)));
+}
+void main() {
+  vec3 p=vWorld;
+  vec2 xz=p.xz;
+  vec3 view=uEye-p;
+  float dist=length(view);
+  vec3 rd=-view/max(.001,dist);
+  vec3 dx=dFdx(p), dy=dFdy(p);
+  vec3 geo=cross(dx,dy);
+  geo/=max(length(geo),.000000001);
+  if (geo.y<0.0) geo=-geo;
+  vec3 n=normalize(mix(vNormal,geo,.37));
+  float footprint=max(length(dx),length(dy));
+  float fine=1.0-smoothstep(.17,1.7,footprint);
+  float blocks=n3(p*.41+vec3(13.7,21.1,8.2));
+  vec3 fracture=p+1.9*(n3(p*.24+5.6)-.5);
+  fracture.y+=.28*p.x-.16*p.z+2.1*blocks;
+  float strata=n3(fracture*vec3(.20,1.27,.26)+vec3(27.6,4.1,11.2));
+  float boulders=fb(xz*.28+5.3);
+  float grain=n3(fracture*2.85+vec3(2.0,8.2,4.0));
+  float crags=n3(p*1.10+vec3(8.1,18.1,12.8));
+  float chips=(1.0-smoothstep(.0,.22,abs(strata-.49)))*smoothstep(.32,.80,crags);
+  float bump=.70*blocks+.42*strata+.24*crags+.13*grain*fine-.14*chips;
+  vec3 r1=cross(dy,n), r2=cross(n,dx);
+  float det=dot(dx,r1);
+  vec3 grad=sign(det)*(dFdx(bump)*r1+dFdy(bump)*r2);
+  n=normalize(max(abs(det),.000001)*n-grad*.77);
+  float bank=vMaterial.x+(strata-.5)*1.18;
+  float wet=1.0-smoothstep(-.53,.67,bank);
+  float nearby=exp(-max(0.0,bank)*.28);
+  float illumination=max(0.0,dot(n,uSun));
+  float roughness=.55+.62*blocks+.56*boulders;
+  vec3 basalt=mix(vec3(.009,.0071,.0054),vec3(.081,.057,.038),smoothstep(.24,.79,boulders));
+  basalt*=roughness*mix(.64,1.22,smoothstep(.12,.91,strata));
+  basalt*=(.70+.44*smoothstep(.13,.69,n.y))*(1.0-.46*chips);
+  float shine=pow(max(0.0,dot(n,normalize(uSun-rd))),12.0)*(.14+.35*strata);
+  vec3 rock=basalt*(vec3(.58,.50,.46)+vec3(1.44,.91,.55)*illumination)
+    +vec3(.69,.23,.056)*shine*.34;
+  float reflected=nearby*(.05+.29*(1.0-n.y)+.13*boulders);
+  rock+=vec3(.45,.095,.012)*reflected;
+  rock+=vMaterial.y*(1.0-wet)*vec3(.31,.045,.004)*(.13+.75*(1.0-n.y));
+  float seam=exp(-abs(fb(xz*.64+vec2(p.y*.30,25.0)+crags*.63)-.56)*62.0);
+  float cracks=seam*smoothstep(.54,.79,blocks)*(.034+1.06*nearby)
+    *(1.0-smoothstep(1.8,12.0,footprint));
+  rock+=vec3(1.3,.189,.014)*cracks;
+  float vents=1.0-smoothstep(.009,.026,abs(fb(xz*.037+6.9)-.49));
+  float beyond=smoothstep(134.0,350.0,dist)*(1.0-smoothstep(980.0,1900.0,dist));
+  rock+=vec3(1.41,.24,.015)*vents*beyond*smoothstep(.40,.80,boulders)*smoothstep(.36,.74,n.y);
+  vec3 color=mix(rock,molten(xz,vMaterial.y,bank),wet);
+  float fog=aerial(dist,p.y);
+  vec3 veil=haze(rd)*(1.0+.92*smoothstep(490.0,1900.0,dist)*exp(-max(0.0,p.y)*.012));
+  color=mix(color,veil,fog*(.76+.24*exp(-max(0.0,p.y)*.025)));
+  frag=vec4(color/RANGE,1.0);
+}
+`;
+
+  const smokeFS = `
+in vec2 vUV;
+out vec4 frag;
+uniform sampler2D uDepth;
+uniform vec4 uVent, uPlume;
+float smoke(vec3 p) {
+  vec3 q=p-uVent.xyz;
+  float h=q.y/uPlume.x;
+  float w=uVent.w;
+  vec2 bend=w*vec2(.78*h+.21*sin(h*5.7+uPlume.z)*h,-.37*h);
+  float width=w*(.20+.92*pow(clamp(h,0.0,1.0),.72));
+  vec3 a=(q-vec3(0.0,uTime*uPlume.w,0.0))/w;
+  a+=vec3(uPlume.z,12.7,23.1);
+  vec3 flow=vec3(n3(a*1.34+9.1),n3(a*1.51),n3(a*1.27-11.7))-.5;
+  a+=flow*.58;
+  float rolls=.63*n3(a*2.17)+.25*n3(a*4.41+3.0)+.12*n3(a*8.87+7.6);
+  float shape=1.0-length((q.xz-bend)/width);
+  return smoothstep(-.09,.53,shape+(rolls-.54)*2.24)
+    *smoothstep(.0,.13,h)*(1.0-smoothstep(.58,1.0,h))*uPlume.y;
+}
+void main() {
+  vec3 rd=ray(vUV);
+  vec3 base=uVent.xyz;
+  float scale=uVent.w;
+  vec3 lower=base+vec3(-1.24*scale,0.0,-1.64*scale);
+  vec3 upper=base+vec3(2.10*scale,uPlume.x,1.30*scale);
+  vec3 inv=1.0/(rd+vec3(.000001));
+  vec3 a=(lower-uEye)*inv, b=(upper-uEye)*inv;
+  vec3 lo=min(a,b), hi=max(a,b);
+  float entry=max(.32,max(lo.x,max(lo.y,lo.z)));
+  float depth=texture(uDepth,vUV).r;
+  float surface=uProjection.w/(2.0*depth-1.0-uProjection.z);
+  surface/=max(.02,dot(rd,uForward));
+  float exit=min(surface,min(hi.x,min(hi.y,hi.z)));
+  if (entry>=exit) discard;
+  const int steps=22;
+  float ds=(exit-entry)/float(steps);
+  float t=entry+ds*(.16+.76*hash(gl_FragCoord.xy));
+  float trans=1.0;
+  vec3 color=vec3(0.0);
+  float forwardLight=.42+.58*pow(.5+.5*dot(uSun,rd),2.6);
+  for (int i=0;i<steps;i++,t+=ds) {
+    vec3 p=uEye+rd*t;
+    float density=smoke(p);
+    if (density<.008) continue;
+    float shadow=smoke(p+uSun*scale*.31);
+    float rim=clamp(.55+1.9*(density-shadow)-.40*density,0.0,1.0);
+    float glow=exp(-max(0.0,p.y-base.y)/(uPlume.x*.31));
+    vec3 light=mix(vec3(.028,.010,.006),vec3(.61,.144,.038)*forwardLight,rim*rim);
+    light+=vec3(.45,.088,.010)*glow*(.21+.79*rim);
+    light=mix(light,haze(rd)*.77,aerial(t,p.y)*.80);
+    float alpha=1.0-exp(-density*ds*(4.4/scale));
+    color+=trans*alpha*light;
+    trans*=1.0-alpha;
+    if (trans<.019) break;
+  }
+  frag=vec4(color/RANGE,1.0-trans);
+}
+`;
+
+  const sparkVS = `
+uniform vec4 uJet;
+uniform vec4 uSpark;
+out vec2 vUV;
+out float vGlow;
+float rand(uint id) {
+  id=(id^(id>>16u))*0x7feb352du;
+  id=(id^(id>>15u))*0x846ca68bu;
+  return float((id^(id>>16u))>>8u)/16777216.0;
+}
+void main() {
+  uint id=uint(gl_InstanceID)*11u+uint(uSpark.x)*2713u;
+  float a=rand(id), b=rand(id+1u), c=rand(id+2u), d=rand(id+3u), e=rand(id+4u);
+  float angle=a*6.2831853;
+  vec3 center=uJet.xyz;
+  vec3 head, tail;
+  float size;
+  if (uSpark.w<.5) {
+    float age=mod(uTime+uSpark.y-(.63*b+.52*b*b)+uSpark.z,uSpark.z);
+    float life=.49+1.49*c;
+    if (age>life) { gl_Position=vec4(2.0,2.0,2.0,1.0); return; }
+    float spread=1.8+9.8*sqrt(d);
+    vec3 nozzle=vec3(cos(angle)*e*3.1,0.0,sin(angle)*e*2.4);
+    vec3 v=vec3(cos(angle)*spread,8.0+19.5*pow(c,.65),sin(angle)*spread)*uJet.w;
+    float back=max(0.0,age-(.022+.105*d*d));
+    head=center+nozzle+v*age-vec3(0.0,12.2*age*age,0.0);
+    tail=center+nozzle+v*back-vec3(0.0,12.2*back*back,0.0);
+    size=(.026+.165*e*e+.175*pow(e,11.0))*uJet.w;
+    vGlow=(1.0-smoothstep(life*.62,life,age))*(.73+.27*d);
+    if (head.y<center.y-.6) { gl_Position=vec4(2.0,2.0,2.0,1.0); return; }
+  } else {
+    float age=fract(uTime*(.052+.031*c)+b);
+    vec3 drift=vec3(cos(angle)*(.9+.9*age),0.0,sin(angle)*(.9+.9*age));
+    head=center+uJet.w*drift*vec3(d,0.0,d)
+      +vec3((.25+e*.9)*age*uJet.w,age*(5.0+uJet.w*.82),sin(age*7.0+a*6.28)*.8);
+    tail=head-vec3(.018,.05+.16*e,0.0);
+    size=.037+.11*d*d;
+    vGlow=smoothstep(0.0,.14,age)*(1.0-smoothstep(.42,.97,age))*(.12+.38*e);
+  }
+  vec3 advance=head-tail;
+  vec3 side=cross(normalize(head-uEye),advance+uUp*.005);
+  side=length(side)>.0001 ? normalize(side) : uRight;
+  float along=float((gl_VertexID>>1)&1);
+  float across=float(gl_VertexID&1)*2.0-1.0;
+  vec3 axis=length(advance)>.0001 ? normalize(advance) : uUp;
+  vec3 p=mix(tail-axis*size,head+axis*size,along)+across*size*side;
+  vGlow*=1.0-aerial(length(head-uEye),head.y)*.81;
+  vUV=vec2(across,along);
+  gl_Position=project(p);
+}
+`;
+
+  const sparkFS = `
+in vec2 vUV;
+in float vGlow;
+out vec4 frag;
+void main() {
+  float waist=mix(.29,.86,vUV.y);
+  float side=abs(vUV.x)/waist;
+  float shape=exp(-side*side*3.5)*smoothstep(0.0,.23,vUV.y)*(1.0-smoothstep(.84,1.0,vUV.y));
+  vec3 color=mix(vec3(2.4,.38,.025),vec3(6.5,3.9,1.08),vUV.y*vUV.y);
+  frag=vec4(color*shape*vGlow/RANGE,0.0);
+}
+`;
+
+  const compositeGL = `
+uniform sampler2D uScene, uSmoke;
+vec3 composite(vec2 uv) {
+  vec4 plume=texture(uSmoke,uv);
+  return (texture(uScene,uv).rgb*(1.0-plume.a)+plume.rgb)*RANGE;
+}
+`;
+  const extractFS = `
+in vec2 vUV;
+out vec4 frag;
+uniform vec2 uPixel;
+vec3 hot(vec2 uv) {
+  vec3 c=composite(uv);
+  return c*smoothstep(.49,2.40,max(c.r,max(c.g,c.b)));
+}
+void main() {
+  vec3 c=hot(vUV)*.36;
+  c+=.16*(hot(vUV+uPixel*vec2(1.2,1.2))+hot(vUV+uPixel*vec2(-1.2,1.2))
+    +hot(vUV+uPixel*vec2(1.2,-1.2))+hot(vUV-uPixel*1.2));
+  frag=vec4(c/RANGE,1.0);
+}
+`;
+  const blurFS = `
+in vec2 vUV;
+out vec4 frag;
+uniform sampler2D uSource;
+uniform vec2 uStep;
+void main() {
+  vec3 c=texture(uSource,vUV).rgb*.227027;
+  c+=.316216*(texture(uSource,vUV+1.384615*uStep).rgb+texture(uSource,vUV-1.384615*uStep).rgb);
+  c+=.070270*(texture(uSource,vUV+3.230769*uStep).rgb+texture(uSource,vUV-3.230769*uStep).rgb);
+  frag=vec4(c,1.0);
+}
+`;
+  const filmFS = `
+in vec2 vUV;
+out vec4 frag;
+uniform sampler2D uBloom, uWide;
+uniform vec2 uPixel;
+void main() {
+  vec2 uv=vUV;
+  vec3 rd=ray(uv);
+  float waviness=.34+.66*exp(-abs(rd.y)*17.0);
+  vec2 shimmer=vec2(n2(vec2(uv.y*94.0-uTime*2.8,uv.x*39.0))-.5,
+    n2(vec2(uv.x*108.0+uTime*1.4,uv.y*53.0))-.5);
+  uv+=shimmer*uPixel*2.1*waviness;
+  vec3 color=composite(uv);
+  color+=RANGE*(texture(uBloom,uv).rgb*.084+texture(uWide,uv).rgb*.121);
+  vec2 off=(uv-.5)*vec2(1.0,.87);
+  color*=1.0-.39*dot(off,off);
+  vec3 mapped=1.0-exp(-max(color,vec3(0.0))*vec3(1.34,1.04,.84));
+  vec3 display=pow(mapped,vec3(.474,.504,.544));
+  float grain=hash(gl_FragCoord.xy+vec2(floor(uTime*19.0)))-.5;
+  frag=vec4(display+grain*.014*(1.0-.58*mapped),1.0);
+}
+`;
+
+  const vents = [
+    [-56,-13,9.9,35,.88,1.3,3.1],
+    [-82,31,17.6,69,.91,8.1,4.8],
+    [-28,29,9.9,26,.65,12.5,3.0],
+    [10,4,8.4,22,.76,25.8,2.4],
+    [63,27,10.8,24,.32,3.1,3.8],
+    [-66,111,14.2,39,.83,16.0,3.5],
+    [125,159,14.5,45,.74,17.1,4.1],
+    [-104,242,20.3,67,.86,21.7,4.9],
+    [-145,306,26.0,104,.96,19.0,5.6],
+    [-247,402,27.0,107,.78,31.0,6.1],
+    [267,440,26.0,81,.85,29.0,5.5]
+  ].map(([x,z,r,h,d,s,v]) => ({
+    base:[x,ground(x,z)-.8,z,r], plume:[h,d,s,v]
+  }));
+
+  const jets = [
+    [caldera[0],caldera[1],1.05,firstBurst,cycle,1360],
+    [caldera[0]+4.2,caldera[1]-3.4,.59,firstBurst-.33,cycle,380],
+    [-36,-25,.65,2.19,7.4,270],
+    [13,3,.36,.24,5.1,220],
+    [-72,103,.65,3.79,8.9,315],
+    [115,155,.62,.11,6.3,290],
+    [-146,300,1.18,2.8,9.2,460]
+  ].map(([x,z,s,phase,period,count], i) => ({
+    base:[x,ground(x,z)+.36,z,s], spark:[i+2,phase,period,0], count
+  }));
+  const ash = vents.map(({base}, i) => ({
+    base:[base[0],base[1]+.7,base[2],base[3]*1.37], spark:[i+33,0,0,1], count:82
+  }));
+  const flyingSparks=[...jets,...ash];
+
+  const home = {position:[-22,39,-93], yaw:.102, pitch:-.108};
+  let eye=home.position.slice(), yaw=home.yaw, pitch=home.pitch, time=0;
+  let starTime=0, lavaTime=0;
+  let right, up, forward;
+  const velocity=[0,0,0];
+  const near=.32, far=12500;
+  const projection=[.49,1,(far+near)/(far-near),-2*far*near/(far-near)];
+  function orient() {
+    const sy=Math.sin(yaw), cy=Math.cos(yaw), sp=Math.sin(pitch), cp=Math.cos(pitch);
+    forward=[sy*cp,sp,cy*cp]; right=[cy,0,-sy]; up=[-sy*sp,cp,-cy*sp];
+  }
+
+  function compile(kind, body) {
+    const shader=gl.createShader(kind);
+    gl.shaderSource(shader,header+body);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader,gl.COMPILE_STATUS)) {
+      const error=gl.getShaderInfoLog(shader);
+      gl.deleteShader(shader);
+      throw new Error(error);
+    }
+    return shader;
+  }
+  function program(vertex, fragment) {
+    const id=gl.createProgram(), locations=new Map();
+    const vs=compile(gl.VERTEX_SHADER,cameraGL+vertex);
+    const fs=compile(gl.FRAGMENT_SHADER,cameraGL+fragment);
+    gl.attachShader(id,vs); gl.attachShader(id,fs); gl.linkProgram(id);
+    gl.deleteShader(vs); gl.deleteShader(fs);
+    if (!gl.getProgramParameter(id,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(id));
+    const u=name => {
+      if (!locations.has(name)) locations.set(name,gl.getUniformLocation(id,name));
+      return locations.get(name);
+    };
+    gl.useProgram(id);
+    ["uNoise2","uNoise3","uDepth","uScene","uSmoke","uSource","uBloom","uWide","uTerrain"].forEach(
+      (name,i) => gl.uniform1i(u(name),i));
+    return {id,u};
+  }
+  function texture(target, filter, wrap) {
+    const tex=gl.createTexture();
+    gl.bindTexture(target,tex);
+    for (const p of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER]) gl.texParameteri(target,p,filter);
+    for (const p of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T]) gl.texParameteri(target,p,wrap);
+    if (target===gl.TEXTURE_3D) gl.texParameteri(target,gl.TEXTURE_WRAP_R,wrap);
+    return tex;
+  }
+  function makeTarget(w, h, withDepth=false) {
+    const frame=gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER,frame);
+    const color=texture(gl.TEXTURE_2D,gl.LINEAR,gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D,0,hdr?gl.RGBA16F:gl.RGBA8,w,h,0,gl.RGBA,
+      hdr?gl.HALF_FLOAT:gl.UNSIGNED_BYTE,null);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,color,0);
+    let depth=null;
+    if (withDepth) {
+      depth=texture(gl.TEXTURE_2D,gl.NEAREST,gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.DEPTH_COMPONENT24,w,h,0,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,null);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,depth,0);
+    }
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) {
+      throw new Error("Unable to allocate a drawing buffer.");
+    }
+    return {frame,color,depth,w,h};
+  }
+  function bind(slot, tex, target=gl.TEXTURE_2D) {
+    gl.activeTexture(gl.TEXTURE0+slot);
+    gl.bindTexture(target,tex);
+  }
+  function pass(target, shader) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER,target ? target.frame : null);
+    gl.viewport(0,0,target ? target.w : canvas.width,target ? target.h : canvas.height);
+    gl.useProgram(shader.id);
+    const u=shader.u;
+    gl.uniform3fv(u("uEye"),eye);
+    gl.uniform3fv(u("uRight"),right);
+    gl.uniform3fv(u("uUp"),up);
+    gl.uniform3fv(u("uForward"),forward);
+    gl.uniform3fv(u("uSun"),sun);
+    gl.uniform3fv(u("uStar"),star);
+    gl.uniform3fv(u("uSolarRight"),solarRight);
+    gl.uniform3fv(u("uSolarUp"),solarUp);
+    gl.uniform4fv(u("uProjection"),projection);
+    gl.uniform1f(u("uTime"),time);
+  }
+
+  // Each ring tracks a world-aligned grid and only uploads new rows and columns.
+  function makeTerrain() {
+    const n=terrainCells, row=n+1, half=n/2, quarter=n/4;
+    const size=terrainTextureSize, mask=size-1;
+    const indices=[];
+    function pattern(holeX, holeZ) {
+      const start=indices.length;
+      for (let z=0;z<n;z++) for (let x=0;x<n;x++) {
+        if (x>=holeX && x<holeX+half && z>=holeZ && z<holeZ+half) continue;
+        const a=z*row+x, b=a+1, c=a+row, d=c+1;
+        indices.push(a,c,d,a,d,b);
+      }
+      return {count:indices.length-start, offset:start*Uint16Array.BYTES_PER_ELEMENT};
+    }
+    const full=pattern(-n,-n);
+    const rings=[];
+    for (let z=-1;z<=1;z++) for (let x=-1;x<=1;x++) rings.push(pattern(quarter+x,quarter+z));
+
+    const vao=gl.createVertexArray(), index=gl.createBuffer();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,index);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(indices),gl.STATIC_DRAW);
+
+    gl.activeTexture(gl.TEXTURE8);
+    const heightmap=texture(gl.TEXTURE_2D_ARRAY,gl.NEAREST,gl.CLAMP_TO_EDGE);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY,1,gl.RGBA32F,size,size,terrainLevels);
+    const origins=Array(terrainLevels).fill(null);
+    const spacings=origins.map((_,level)=>terrainStep*2**level);
+    const pixels=new Float32Array(size*size*4);
+    const material=[0,0];
+
+    function upload(level, x0, z0, x1, z1) {
+      if (x0>=x1 || z0>=z1) return;
+      const spacing=spacings[level];
+      for (let z=z0;z<z1;) {
+        const tz=z&mask;
+        const height=Math.min(z1-z,size-tz);
+        for (let x=x0;x<x1;) {
+          const tx=x&mask;
+          const width=Math.min(x1-x,size-tx);
+          let i=0;
+          for (let v=0;v<height;v++) for (let u=0;u<width;u++) {
+            pixels[i++]=ground((x+u)*spacing,(z+v)*spacing,material);
+            pixels[i++]=material[0];
+            pixels[i++]=material[1];
+            pixels[i++]=0;
+          }
+          gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,tx,tz,level,width,height,1,
+            gl.RGBA,gl.FLOAT,pixels.subarray(0,i));
+          x+=width;
+        }
+        z+=height;
+      }
+    }
+
+    function refresh(level) {
+      const spacing=spacings[level];
+      const gx=2*Math.round(eye[0]/(spacing*2))-half;
+      const gz=2*Math.round(eye[2]/(spacing*2))-half;
+      const previous=origins[level];
+      if (previous && gx===previous[0] && gz===previous[1]) return;
+
+      // One extra cell on every side supplies the central differences for lighting.
+      const x0=gx-1, z0=gz-1, x1=gx+n+2, z1=gz+n+2;
+      const left=previous ? Math.max(x0,previous[0]-1) : x1;
+      const right=previous ? Math.min(x1,previous[0]+n+2) : x0;
+      const top=previous ? Math.max(z0,previous[1]-1) : z1;
+      const bottom=previous ? Math.min(z1,previous[1]+n+2) : z0;
+      if (left>=right || top>=bottom) {
+        upload(level,x0,z0,x1,z1);
+      } else {
+        upload(level,x0,z0,left,z1);
+        upload(level,right,z0,x1,z1);
+        upload(level,left,z0,right,top);
+        upload(level,left,bottom,right,z1);
+      }
+      origins[level]=[gx,gz];
+    }
+
+    return function drawTerrain(shader) {
+      bind(8,heightmap,gl.TEXTURE_2D_ARRAY);
+      for (let level=0;level<terrainLevels;level++) refresh(level);
+      gl.bindVertexArray(vao);
+      const grid=shader.u("uGrid"), spacing=shader.u("uGridSpacing");
+      for (let level=0;level<terrainLevels;level++) {
+        const [x,z]=origins[level];
+        let shape=full;
+        if (level>0) {
+          const [fx,fz]=origins[level-1];
+          const hx=fx/2-x-quarter, hz=fz/2-z-quarter;
+          shape=rings[(hz+1)*3+hx+1];
+        }
+        gl.uniform3i(grid,x,z,level);
+        gl.uniform1f(spacing,spacings[level]);
+        gl.drawElements(gl.TRIANGLES,shape.count,gl.UNSIGNED_SHORT,shape.offset);
+      }
+    };
+  }
+
+  function plumeRect({base,plume}, target) {
+    const [x,y,z,r]=base, h=plume[0];
+    let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9,inside=0;
+    for (const u of [-1.24,2.10]) for (const v of [0,h]) for (const w of [-1.64,1.30]) {
+      const d=[x+u*r-eye[0],y+v-eye[1],z+w*r-eye[2]];
+      const depth=dot(d,forward);
+      if (depth<=near) continue;
+      inside++;
+      const f=depth*projection[0];
+      const sx=dot(d,right)/(f*projection[1]), sy=dot(d,up)/f;
+      minX=Math.min(minX,sx); maxX=Math.max(maxX,sx);
+      minY=Math.min(minY,sy); maxY=Math.max(maxY,sy);
+    }
+    if (!inside) return null;
+    if (inside<8) return [0,0,target.w,target.h];
+    const x0=Math.max(0,Math.floor((minX*.5+.5)*target.w)-1);
+    const x1=Math.min(target.w,Math.ceil((maxX*.5+.5)*target.w)+1);
+    const y0=Math.max(0,Math.floor((minY*.5+.5)*target.h)-1);
+    const y1=Math.min(target.h,Math.ceil((maxY*.5+.5)*target.h)+1);
+    return x1>x0 && y1>y0 ? [x0,y0,x1-x0,y1-y0] : null;
+  }
+
+  function renderer() {
+    const sky=program(screenVS,skyFS), rock=program(terrainVS,terrainFS);
+    const sparks=program(sparkVS,sparkFS), smoke=program(screenVS,smokeFS);
+    const extract=program(screenVS,compositeGL+extractFS);
+    const blur=program(screenVS,blurFS), film=program(screenVS,compositeGL+filmFS);
+
+    const empty=gl.createVertexArray(), drawTerrain=makeTerrain();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+    const tex2=texture(gl.TEXTURE_2D,gl.LINEAR,gl.REPEAT);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,256,256,0,gl.RED,gl.UNSIGNED_BYTE,noise);
+    const tex3=texture(gl.TEXTURE_3D,gl.LINEAR,gl.REPEAT);
+    gl.texImage3D(gl.TEXTURE_3D,0,gl.R8,48,48,48,0,gl.RED,gl.UNSIGNED_BYTE,randomBytes(48**3));
+
+    let buffers=[];
+    function resize() {
+      const w=canvas.clientWidth, h=canvas.clientHeight;
+      const scale=Math.min(window.devicePixelRatio||1,1.6,Math.sqrt(2680000/Math.max(1,w*h)));
+      const width=Math.max(1,Math.round(w*scale)), height=Math.max(1,Math.round(h*scale));
+      if (buffers.length && width===canvas.width && height===canvas.height) return;
+      canvas.width=width; canvas.height=height;
+      projection[1]=width/height;
+      for (const b of buffers) {
+        gl.deleteFramebuffer(b.frame); gl.deleteTexture(b.color);
+        if (b.depth) gl.deleteTexture(b.depth);
+      }
+      gl.activeTexture(gl.TEXTURE0);
+      const scaled=f => makeTarget(Math.max(1,Math.ceil(width*f)),Math.max(1,Math.ceil(height*f)));
+      buffers=[makeTarget(width,height,true),scaled(.58),scaled(.25),scaled(.25),scaled(.25),scaled(.125),scaled(.125)];
+    }
+    const screen=() => gl.drawArrays(gl.TRIANGLES,0,3);
+    function blurred(input,output,x,y) {
+      pass(output,blur);
+      bind(5,input.color);
+      gl.uniform2f(blur.u("uStep"),x/input.w,y/input.h);
+      screen();
+    }
+    return function draw() {
+      resize();
+      const [scene,volume,bright,temp,bloom,broad,wide]=buffers;
+      bind(0,tex2); bind(1,tex3,gl.TEXTURE_3D);
+      gl.bindVertexArray(empty);
+      pass(scene,sky);
+      gl.uniform1f(sky.u("uStarTime"),starTime);
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(true);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      screen();
+
+      pass(scene,rock);
+      gl.enable(gl.DEPTH_TEST);
+      gl.uniform2fv(rock.u("uCaldera"),caldera);
+      gl.uniform1f(rock.u("uLavaTime"),lavaTime);
+      drawTerrain(rock);
+
+      pass(scene,sparks);
+      gl.bindVertexArray(empty);
+      gl.depthMask(false);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE,gl.ONE);
+      for (const {base,spark,count} of flyingSparks) {
+        gl.uniform4fv(sparks.u("uJet"),base);
+        gl.uniform4fv(sparks.u("uSpark"),spark);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,count);
+      }
+
+      pass(volume,smoke);
+      bind(2,scene.depth);
+      gl.disable(gl.DEPTH_TEST);
+      gl.clearColor(0,0,0,0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+      gl.enable(gl.SCISSOR_TEST);
+      const distance=({base}) => (base[0]-eye[0])**2+(base[2]-eye[2])**2;
+      const sorted=vents.slice().sort((a,b) => distance(b)-distance(a));
+      for (const vent of sorted) {
+        const rect=plumeRect(vent,volume);
+        if (!rect) continue;
+        gl.scissor(...rect);
+        gl.uniform4fv(smoke.u("uVent"),vent.base);
+        gl.uniform4fv(smoke.u("uPlume"),vent.plume);
+        screen();
+      }
+      gl.disable(gl.SCISSOR_TEST);
+      gl.disable(gl.BLEND);
+
+      pass(bright,extract);
+      bind(3,scene.color); bind(4,volume.color);
+      gl.uniform2f(extract.u("uPixel"),1/scene.w,1/scene.h);
+      screen();
+      blurred(bright,temp,1.28,0);
+      blurred(temp,bloom,0,1.28);
+      blurred(bloom,broad,4.2,0);
+      blurred(broad,wide,0,2.1);
+
+      pass(null,film);
+      bind(6,bloom.color); bind(7,wide.color);
+      gl.uniform2f(film.u("uPixel"),1/scene.w,1/scene.h);
+      screen();
+    };
+  }
+
+  let audio=null, soundOn=false;
+  function createSound() {
+    const AudioContext=window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) throw new Error("Web Audio is unavailable.");
+    const ctx=new AudioContext(), master=ctx.createGain(), limit=ctx.createDynamicsCompressor();
+    master.gain.value=0;
+    master.connect(limit).connect(ctx.destination);
+    const noise=ctx.createBuffer(1,ctx.sampleRate*5,ctx.sampleRate);
+    const samples=noise.getChannelData(0);
+    for (let i=0;i<samples.length;i++) samples[i]=Math.random()*2-1;
+
+    function bed(type,frequency,q,level,offset) {
+      const source=ctx.createBufferSource(), filter=ctx.createBiquadFilter(), gain=ctx.createGain();
+      source.buffer=noise; source.loop=true; filter.type=type;
+      filter.frequency.value=frequency; filter.Q.value=q; gain.gain.value=level;
+      source.connect(filter).connect(gain).connect(master);
+      source.start(0,offset);
+      return {filter,gain};
+    }
+    const wind=bed("bandpass",435,.67,.28,.3);
+    bed("lowpass",118,.52,.50,1.3);
+    bed("bandpass",1510,.74,.078,3.3);
+    const sub=ctx.createOscillator(), subGain=ctx.createGain();
+    sub.type="sine"; sub.frequency.value=34; subGain.gain.value=.015;
+    sub.connect(subGain).connect(master); sub.start();
+
+    function transient(boom,position,level) {
+      if (level<.008) return;
+      const now=ctx.currentTime, duration=boom?1.86:.081+Math.random()*.16;
+      const source=ctx.createBufferSource(), filter=ctx.createBiquadFilter(), gain=ctx.createGain();
+      source.buffer=noise;
+      filter.type=boom?"lowpass":"bandpass";
+      filter.Q.value=boom?.75:.83;
+      filter.frequency.setValueAtTime(boom?334:810+Math.random()*2100,now);
+      filter.frequency.exponentialRampToValueAtTime(boom?51:340,now+duration);
+      gain.gain.setValueAtTime(.0001,now);
+      gain.gain.exponentialRampToValueAtTime(level,now+(boom?.14:.012));
+      gain.gain.exponentialRampToValueAtTime(.0001,now+duration);
+      source.connect(filter).connect(gain);
+      const offset=position.map((v,i) => v-eye[i]);
+      const pan=ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+      if (pan) {
+        pan.pan.value=clamp(dot(unit(offset),right)*.86,-1,1);
+        gain.connect(pan).connect(master);
+      } else gain.connect(master);
+      source.start(now,Math.random()*2.6,duration);
+      source.onended=() => { source.disconnect(); filter.disconnect(); gain.disconnect(); if (pan) pan.disconnect(); };
+    }
+
+    let next=0, lastBurst=Math.floor((time+firstBurst)/cycle);
+    function update(t, speed) {
+      const now=ctx.currentTime;
+      wind.gain.gain.setTargetAtTime(.21+Math.min(.36,speed*.006)+.06*Math.sin(t*.61),now,.22);
+      wind.filter.frequency.setTargetAtTime(345+90*Math.sin(t*.52)+5*speed,now,.31);
+      sub.frequency.setTargetAtTime(33+3.5*Math.sin(t*.87)+1.4*Math.sin(t*1.53),now,.18);
+      if (t>=next) {
+        next=t+.13+Math.random()*.48;
+        const closest=jets.reduce((a,b) => Math.hypot(a.base[0]-eye[0],a.base[2]-eye[2])
+          < Math.hypot(b.base[0]-eye[0],b.base[2]-eye[2]) ? a : b);
+        const d=Math.hypot(closest.base[0]-eye[0],closest.base[1]-eye[1],closest.base[2]-eye[2]);
+        transient(false,closest.base.slice(0,3),(.045+Math.random()*.14)/(1+(d/76)**1.8));
+      }
+      const burst=Math.floor((t+firstBurst)/cycle);
+      if (burst!==lastBurst) {
+        const p=jets[0].base.slice(0,3);
+        const d=Math.hypot(p[0]-eye[0],p[1]-eye[1],p[2]-eye[2]);
+        transient(true,p,.79/(1+(d/171)**1.8));
+        lastBurst=burst;
+      }
+    }
+    return {ctx,master,update};
+  }
+  async function toggleSound() {
+    soundOn=!soundOn;
+    try {
+      if (soundOn) {
+        audio=audio||createSound();
+        await audio.ctx.resume();
+      }
+      if (audio) audio.master.gain.setTargetAtTime(soundOn?.69:0,audio.ctx.currentTime,.07);
+      showMessage("");
+    } catch {
+      soundOn=false;
+      showMessage("Sound is unavailable in this browser.");
+    }
+    soundButton.querySelector("span").textContent=soundOn?"Sound on":"Sound off";
+    soundButton.setAttribute("aria-pressed",String(soundOn));
+  }
+
+  function toggleHUD() {
+    hud.hidden=!hud.hidden;
+    if (hud.hidden) canvas.focus({preventScroll:true});
+  }
+  function reset() {
+    eye=home.position.slice(); yaw=home.yaw; pitch=home.pitch;
+    velocity.fill(0);
+  }
+  const keys=new Set();
+  const controls=new Set(["KeyW","KeyA","KeyS","KeyD","KeyQ","Space","ShiftLeft","ShiftRight",
+    "ArrowLeft","ArrowRight","ArrowUp","ArrowDown","KeyH","KeyR","KeyM"]);
+  const pressed=key=>Number(keys.has(key));
+  window.addEventListener("keydown",event=>{
+    const shortcut={h:"KeyH",m:"KeyM",r:"KeyR"}[event.key.toLowerCase()];
+    const key=shortcut||event.code;
+    if (!controls.has(key) || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (key==="Space" && event.target instanceof HTMLButtonElement) return;
+    if (event.target instanceof HTMLInputElement && event.target.type==="range"
+        && (key.startsWith("Arrow") || key==="Space")) return;
+    event.preventDefault();
+    keys.add(key);
+    if (event.repeat) return;
+    if (key==="KeyH") toggleHUD();
+    if (key==="KeyR") reset();
+    if (key==="KeyM") toggleSound();
+  });
+  window.addEventListener("keyup",event=>keys.delete(event.code));
+  window.addEventListener("blur",()=>{ keys.clear(); drag=null; });
+  document.getElementById("hide").addEventListener("click",toggleHUD);
+  soundButton.addEventListener("click",toggleSound);
+
+  let drag=null;
+  const looking=()=>document.pointerLockElement===canvas;
+  canvas.addEventListener("pointerdown",event=>{
+    if (event.button!==0) return;
+    canvas.focus({preventScroll:true});
+    drag={id:event.pointerId,x:event.clientX,y:event.clientY};
+    if (event.pointerType==="mouse" && canvas.requestPointerLock && !looking()) {
+      try {
+        const requested=canvas.requestPointerLock();
+        if (requested) requested.catch(()=>{});
+      } catch {}
+    }
+  });
+  document.addEventListener("pointerlockchange",()=>{
+    document.body.classList.toggle("captured",looking());
+    if (looking()) drag=null;
+  });
+  function look(dx,dy) {
+    yaw+=dx;
+    pitch=clamp(pitch-dy,-1.49,1.49);
+  }
+  document.addEventListener("pointermove",event=>{
+    if (looking()) look(event.movementX*.0021,event.movementY*.0021);
+    else if (drag && event.pointerId===drag.id) {
+      look((event.clientX-drag.x)*.0032,(event.clientY-drag.y)*.0032);
+      drag.x=event.clientX; drag.y=event.clientY;
+    }
+  });
+  function endDrag(event) { if (drag?.id===event.pointerId) drag=null; }
+  window.addEventListener("pointerup",endDrag);
+  window.addEventListener("pointercancel",endDrag);
+
+  let oldPad=null, oldButtons=[];
+  function controller() {
+    let pads;
+    try { pads=navigator.getGamepads?.(); } catch {}
+    const connected=Array.from(pads||[]).filter(p=>p?.connected&&p.axes.length>=4);
+    const pad=connected.find(p=>p.mapping==="standard")||connected[0];
+    if (pad?.index!==oldPad) {
+      oldPad=pad?.index;
+      oldButtons=[];
+    }
+    if (!pad) return {move:[0,0],aim:[0,0],elevation:0,boost:false,connected:false};
+    const down=i=>!!pad.buttons[i]?.pressed;
+    if (down(3)&&!oldButtons[3]) toggleHUD();
+    if (down(8)&&!oldButtons[8]) reset();
+    oldButtons=pad.buttons.map(b=>b.pressed);
+    function stick(i) {
+      const x=pad.axes[i]||0,y=pad.axes[i+1]||0;
+      const r=Math.hypot(x,y);
+      if (r<.15) return [0,0];
+      const scale=Math.pow(Math.min(1,(r-.15)/.85),1.22)/r;
+      return [x*scale,y*scale];
+    }
+    return {move:stick(0),aim:stick(2),elevation:(pad.buttons[7]?.value||0)-(pad.buttons[6]?.value||0),
+      boost:down(5),connected:true};
+  }
+
+  function fly(dt) {
+    const pad=controller();
+    const speed=(pressed("ShiftLeft")||pressed("ShiftRight")||pad.boost)?83:24;
+    look(dt*(1.49*pad.aim[0]+.99*(pressed("ArrowRight")-pressed("ArrowLeft"))),
+      dt*(1.25*pad.aim[1]+.91*(pressed("ArrowDown")-pressed("ArrowUp"))));
+    yaw=((yaw%tau)+tau)%tau;
+    orient();
+
+    const a=pressed("KeyD")-pressed("KeyA")+pad.move[0];
+    const b=pressed("KeyW")-pressed("KeyS")-pad.move[1];
+    const c=pressed("Space")-pressed("KeyQ")+pad.elevation;
+    const norm=Math.max(1,Math.hypot(a,b,c));
+    const wish=[(right[0]*a+forward[0]*b)*speed/norm,(c*.87+forward[1]*b)*speed/norm,
+      (right[2]*a+forward[2]*b)*speed/norm];
+    const response=1-Math.exp(-dt*7.5);
+    for (let i=0;i<3;i++) {
+      velocity[i]=mix(velocity[i],wish[i],response);
+      eye[i]+=velocity[i]*dt;
+    }
+    const floor=ground(eye[0],eye[2])+2.6;
+    if (eye[1]<floor) { eye[1]=floor; velocity[1]=Math.max(0,velocity[1]); }
+    if (eye[1]>2600) { eye[1]=2600; velocity[1]=Math.min(0,velocity[1]); }
+    if (!hud.hidden) {
+      const heading=Math.round(yaw*180/Math.PI)%360;
+      const compass=["N","NE","E","SE","S","SW","W","NW"][Math.round(heading/45)%8];
+      coords.textContent=compass+" "+String(heading).padStart(3,"0")+"° · "+Math.round(eye[1])+" m";
+      padStatus.textContent=pad.connected?"Xbox controller active":looking()?"Esc releases mouse":"Click or drag to look";
+    }
+  }
+
+  let lost=false;
+  canvas.addEventListener("webglcontextlost",event=>{
+    event.preventDefault();
+    lost=true;
+    showMessage("The graphics context was interrupted. Reload this page to resume.");
+  });
+  canvas.addEventListener("webglcontextrestored",()=>location.reload());
+
+  try {
+    const render=renderer();
+    let last=performance.now();
+    function frame(now) {
+      if (lost) return;
+      const elapsed=(now-last)*.001;
+      const dt=clamp(elapsed,0,.22);
+      const animationStep=clamp(elapsed,0,.45);
+      time+=animationStep;
+      // Accumulate phase so the sliders can change speed without a jump.
+      starTime+=animationStep*starSpeed.valueAsNumber;
+      lavaTime+=animationStep*lavaSpeed.valueAsNumber;
+      last=now;
+      fly(dt);
+      render();
+      if (soundOn && audio?.ctx.state==="running") audio.update(time,Math.hypot(...velocity));
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  } catch (error) {
+    console.error(error);
+    showMessage("The scene could not start. Check your browser’s WebGL 2 support.");
+  }
+})();
+</script>
+</body>
+</html>
